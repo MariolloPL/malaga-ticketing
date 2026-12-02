@@ -1,66 +1,27 @@
-name: Bilety Malaga - Barcelona
+name: Monitoring biletow - wylaczony
 on:
-  # Fallback only: the job below loops for ~5.5 h and then starts the next run itself.
-  schedule:
-    - cron: '7,22,37,52 * * * *'
-  workflow_dispatch:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   actions: write
   contents: read
-  issues: write
 concurrency:
   group: malaga-ticket-watch
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
-  monitor:
+  stop:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      GH_TOKEN: ${{ github.token }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-      INTERVAL_SECONDS: 300
-      LOOP_MINUTES: 330
-      LAST_DAY: '2026-12-15'
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-          cache: pip
-      - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -v
-        id: tests
-      - name: Check tickets every 5 minutes
+      - name: Disable monitoring and cancel outstanding runs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$(date -u +%F)" > "$LAST_DAY" ]]; then
-            echo "Okres monitoringu zakończony. Wyłącz workflow w Actions."
-            exit 0
-          fi
-          end=$((SECONDS + LOOP_MINUTES * 60))
-          status=0
-          while :; do
-            echo "::group::Kontrola $(date -u +%H:%M) UTC"
-            python monitor.py || status=1
-            TARGET_MATCH=athletic python monitor.py || status=1
-            python monitor.py --remind || status=1
-            echo "::endgroup::"
-            (( SECONDS + INTERVAL_SECONDS < end )) || break
-            sleep "$INTERVAL_SECONDS"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/monitor.yml/disable"
+          gh run list -R "$GITHUB_REPOSITORY" --workflow monitor.yml --limit 100 --json databaseId,status --jq '.[] | select(.status != "completed") | .databaseId' |
+          while read -r run_id; do
+            if [ "$run_id" != "$GITHUB_RUN_ID" ]; then
+              gh run cancel "$run_id" -R "$GITHUB_REPOSITORY"
+            fi
           done
-          python monitor.py --remind-wait || status=1
-          exit $status
-      - name: Start next run
-        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
-        run: |
-          if [[ "$(date -u +%F)" > "$LAST_DAY" ]]; then exit 0; fi
-          gh workflow run monitor.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"
-      - name: Save result
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ticket-status
-          path: report*.json
-          if-no-files-found: ignore
-          retention-days: 7
