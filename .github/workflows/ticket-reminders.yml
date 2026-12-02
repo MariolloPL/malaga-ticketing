@@ -1,0 +1,71 @@
+name: Przypomnienia o biletach - 7 grudnia
+on:
+  schedule:
+    # UTC, corresponding to 08:00-19:30 and 20:00 in Europe/Warsaw.
+    - cron: '0,30 7-18 7 12 *'
+    - cron: '0 19 7 12 *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ticket-reminders.yml']
+permissions: {}
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate schedule or send scheduled reminder
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          zone = ZoneInfo("Europe/Warsaw")
+          planned = [datetime(2026, 12, 7, hour, minute, tzinfo=zone)
+                     for hour in range(8, 20) for minute in (0, 30)]
+          planned.append(datetime(2026, 12, 7, 20, 0, tzinfo=zone))
+          assert len(planned) == 25
+          assert all((b - a).total_seconds() == 1800 for a, b in zip(planned, planned[1:]))
+          if os.environ["EVENT_NAME"] != "schedule":
+              print("Plan zweryfikowany: 7 grudnia 2026, 08:00-20:00 Europe/Warsaw, 25 przypomnień.")
+              sys.exit(0)
+
+          now = datetime.now(zone)
+          if now.date().isoformat() != "2026-12-07" or not 8 <= now.hour <= 20:
+              print("Poza terminem przypomnień.")
+              sys.exit(0)
+
+          hook = os.environ.get("DISCORD_WEBHOOK_URL", "")
+          parsed = urllib.parse.urlsplit(hook)
+          if parsed.scheme != "https" or parsed.hostname not in ("discord.com", "discordapp.com"):
+              raise SystemExit("Brak poprawnego secretu DISCORD_WEBHOOK_URL")
+          message = (
+              "Przypomnienie o biletach Málaga CF – FC Barcelona\n\n"
+              "Według odpowiedzi klubu sprzedaż dla osób bez członkostwa socios "
+              "rusza dzisiaj, 7 grudnia. Sprawdź dostępność 4 biletów "
+              "(2 dorosłych + dzieci 6 i 8 lat), najlepiej obok siebie.\n\n"
+              "https://entradas.malagacf.com/"
+          )
+          separator = "&" if parsed.query else "?"
+          request = urllib.request.Request(
+              hook + separator + "wait=true",
+              data=json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode(),
+              headers={"Content-Type": "application/json", "User-Agent": "TicketReminder/1.0"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  if response.status not in (200, 204):
+                      raise SystemExit("Discord nie potwierdził przyjęcia przypomnienia")
+              print("Discord przyjął przypomnienie.")
+          except (urllib.error.URLError, TimeoutError):
+              raise SystemExit("Wysyłka przypomnienia na Discord nie powiodła się") from None
+          PY
